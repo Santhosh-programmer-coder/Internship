@@ -1,4 +1,6 @@
-﻿<%@ Page Language="C#" AutoEventWireup="true" CodeBehind="admin.aspx.cs" Inherits="WebApplication3.admin" %>
+<%@ Page Language="C#" AutoEventWireup="true" 
+         CodeFile="admin.aspx.cs" 
+         Inherits="WebApplication3.admin" %>
 
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
