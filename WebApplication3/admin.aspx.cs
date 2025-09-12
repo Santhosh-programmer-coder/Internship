@@ -1,14 +1,45 @@
-﻿using System;
+using System;
 using System.Configuration;
 using System.Data.SqlClient;
+using System.Web.UI;
 using System.Web.UI.WebControls;
 
 namespace WebApplication3
 {
     public partial class admin : System.Web.UI.Page
     {
+
+        protected void GridView1_RowDataBound(object sender, GridViewRowEventArgs e)
+        {
+            if (e.Row.RowType == DataControlRowType.DataRow && GridView1.EditIndex == e.Row.RowIndex)
+            {
+                e.Row.CssClass = "editing-row"; // highlight row being edited
+
+                DropDownList ddlPriority = (DropDownList)e.Row.FindControl("ddlPriority");
+
+                if (ddlPriority != null)
+                {
+                    string currentPriority = DataBinder.Eval(e.Row.DataItem, "Priority")?.ToString();
+
+                    if (!string.IsNullOrEmpty(currentPriority))
+                    {
+                        // Set selected value to existing Priority
+                        ddlPriority.SelectedValue = currentPriority;
+
+                        // Disable editing if already set
+                        ddlPriority.Enabled = false;
+                    }
+                    else
+                    {
+                        ddlPriority.Enabled = true; // allow editing if null/empty
+                    }
+                }
+            }
+        }
+
         protected void GridView1_RowEditing(object sender, GridViewEditEventArgs e)
         {
+           
             GridView1.EditIndex = e.NewEditIndex;
             BindGrid(); // Method to rebind data from DB
         }
@@ -19,6 +50,7 @@ namespace WebApplication3
             BindGrid();
         }
 
+
         protected void GridView1_RowUpdating(object sender, GridViewUpdateEventArgs e)
         {
             int rowIndex = e.RowIndex;
@@ -28,8 +60,12 @@ namespace WebApplication3
             DropDownList ddlPriority = (DropDownList)row.FindControl("ddlPriority");
             DropDownList ddlCompleted = (DropDownList)row.FindControl("ddlCompleted");
 
-            string newPriority = ddlPriority?.SelectedValue ?? "Low";
             string newCompleted = ddlCompleted?.SelectedValue ?? "No";
+            string newPriority = null;
+
+            // ✅ Only save priority if user was allowed to edit
+            if (ddlPriority != null && ddlPriority.Enabled)
+                newPriority = ddlPriority.SelectedValue;
 
             string connStr = ConfigurationManager.ConnectionStrings["ServiceRequestsDBConnection"].ConnectionString;
 
@@ -39,11 +75,10 @@ namespace WebApplication3
 
                 if (newCompleted == "Yes")
                 {
-                    // Fetch full record from ServiceRequests
+                    // --- existing logic (move to CompletedServiceRequests) ---
                     string selectQuery = @"SELECT sno, Name, EmployeeID, Department, PhoneNumber, ServiceType, Description,
-                                          SubmittedOn, remark, spareparts_replaced
-                                   FROM ServiceRequests
-                                   WHERE sno = @sno";
+                                   SubmittedOn, Priority, remark, spareparts_replaced
+                                   FROM ServiceRequests WHERE sno = @sno";
 
                     SqlCommand selectCmd = new SqlCommand(selectQuery, conn);
                     selectCmd.Parameters.AddWithValue("@sno", sno);
@@ -59,17 +94,28 @@ namespace WebApplication3
                         var serviceType = reader["ServiceType"].ToString();
                         var description = reader["Description"].ToString();
                         var submittedOn = Convert.ToDateTime(reader["SubmittedOn"]);
-                        var remark = reader["remark"] != DBNull.Value ? reader["remark"].ToString() : "N/A";
-                        var spareparts = reader["spareparts_replaced"] != DBNull.Value ? reader["spareparts_replaced"].ToString() : "N/A";
+
+                        var currentPriority = reader["Priority"] != DBNull.Value ? reader["Priority"].ToString() : "";
+                        var remark = reader["remark"] != DBNull.Value ? reader["remark"].ToString() : "";
+                        var spareparts = reader["spareparts_replaced"] != DBNull.Value ? reader["spareparts_replaced"].ToString() : "";
+
                         reader.Close();
 
+                        // ✅ Pick priority: keep existing OR new (if allowed)
+                        string finalPriority = !string.IsNullOrEmpty(currentPriority) ? currentPriority : (newPriority ?? "Low");
+
+                        if (string.IsNullOrWhiteSpace(remark) || string.IsNullOrWhiteSpace(spareparts))
+                        {
+                            ClientScript.RegisterStartupScript(this.GetType(), "alert", "alert('Please fill Remarks and Spare Parts before marking as Completed.');", true);
+                            return;
+                        }
+
                         string insertQuery = @"INSERT INTO CompletedServiceRequests
-                    (sno, Name, EmployeeID, Department, PhoneNumber, ServiceType, Description, SubmittedOn, Priority, remark, spareparts_replaced, completed_date, completed)
-                    VALUES
-                    (@sno, @Name, @EmployeeID, @Department, @PhoneNumber, @ServiceType, @Description, @SubmittedOn, @Priority, @remark, @spareparts_replaced, @completed_date, @completed)";
+                        (Name, EmployeeID, Department, PhoneNumber, ServiceType, Description, SubmittedOn, Priority, remark, spareparts_replaced, completed_date, completed)
+                        VALUES
+                        (@Name, @EmployeeID, @Department, @PhoneNumber, @ServiceType, @Description, @SubmittedOn, @Priority, @remark, @spareparts_replaced, @completed_date, @completed)";
 
                         SqlCommand insertCmd = new SqlCommand(insertQuery, conn);
-                        insertCmd.Parameters.AddWithValue("@sno", sno);
                         insertCmd.Parameters.AddWithValue("@Name", name);
                         insertCmd.Parameters.AddWithValue("@EmployeeID", empId);
                         insertCmd.Parameters.AddWithValue("@Department", dept);
@@ -77,7 +123,7 @@ namespace WebApplication3
                         insertCmd.Parameters.AddWithValue("@ServiceType", serviceType);
                         insertCmd.Parameters.AddWithValue("@Description", description);
                         insertCmd.Parameters.AddWithValue("@SubmittedOn", submittedOn);
-                        insertCmd.Parameters.AddWithValue("@Priority", newPriority);
+                        insertCmd.Parameters.AddWithValue("@Priority", finalPriority);
                         insertCmd.Parameters.AddWithValue("@remark", remark);
                         insertCmd.Parameters.AddWithValue("@spareparts_replaced", spareparts);
                         insertCmd.Parameters.AddWithValue("@completed_date", DateTime.Now);
@@ -85,7 +131,6 @@ namespace WebApplication3
 
                         insertCmd.ExecuteNonQuery();
 
-                        // Delete original row from ServiceRequests
                         SqlCommand deleteCmd = new SqlCommand("DELETE FROM ServiceRequests WHERE sno = @sno", conn);
                         deleteCmd.Parameters.AddWithValue("@sno", sno);
                         deleteCmd.ExecuteNonQuery();
@@ -98,12 +143,18 @@ namespace WebApplication3
                 }
                 else
                 {
-                    // Only update Priority and Completed status
-                    string updateQuery = "UPDATE ServiceRequests SET Priority = @Priority, completed = @completed WHERE sno = @sno";
+                    // --- normal update (only completed + optional priority) ---
+                    string updateQuery = "UPDATE ServiceRequests SET completed = @completed" +
+                                         (newPriority != null ? ", Priority = @Priority" : "") +
+                                         " WHERE sno = @sno";
+
                     SqlCommand updateCmd = new SqlCommand(updateQuery, conn);
-                    updateCmd.Parameters.AddWithValue("@Priority", newPriority);
                     updateCmd.Parameters.AddWithValue("@completed", newCompleted);
                     updateCmd.Parameters.AddWithValue("@sno", sno);
+
+                    if (newPriority != null)
+                        updateCmd.Parameters.AddWithValue("@Priority", newPriority);
+
                     updateCmd.ExecuteNonQuery();
                 }
             }
@@ -119,15 +170,23 @@ namespace WebApplication3
             using (SqlConnection conn = new SqlConnection(connStr))
             {
                 conn.Open();
-                string dataQuery = "SELECT sno, Name, EmployeeID, Department, PhoneNumber, ServiceType, Description, SubmittedOn, Priority FROM ServiceRequests";
-                SqlCommand dataCmd = new SqlCommand(dataQuery, conn);
-                SqlDataReader reader = dataCmd.ExecuteReader();
-                GridView1.DataSource = reader;
-                GridView1.DataKeyNames = new string[] { "sno" };
-                GridView1.DataBind();
-                reader.Close();
+                string dataQuery = @"
+            SELECT sno, Name, EmployeeID, Department, PhoneNumber, ServiceType, 
+                   Description, SubmittedOn, Priority, 
+                   remark, spareparts_replaced, completed_date, completed
+            FROM ServiceRequests";
+
+                using (SqlCommand dataCmd = new SqlCommand(dataQuery, conn))
+                using (SqlDataReader reader = dataCmd.ExecuteReader())
+                {
+                    GridView1.DataSource = reader;
+                    GridView1.DataKeyNames = new string[] { "sno" };
+                    GridView1.DataBind();
+                }
             }
         }
+
+
 
         protected void btnBack_Click(object sender, EventArgs e)
         {
@@ -162,17 +221,17 @@ namespace WebApplication3
 
 
 
-                    string dataQuery = "SELECT sno, Name, EmployeeID, Department, PhoneNumber, ServiceType, Description, SubmittedOn, Priority FROM ServiceRequests";
+                    //string dataQuery = "SELECT sno, Name, EmployeeID, Department, PhoneNumber, ServiceType, Description, SubmittedOn, Priority FROM ServiceRequests order by sno";
 
-                    SqlCommand dataCmd = new SqlCommand(dataQuery, conn);
+                    //SqlCommand dataCmd = new SqlCommand(dataQuery, conn);
 
 
-                    SqlDataReader reader = dataCmd.ExecuteReader();
+                    //SqlDataReader reader = dataCmd.ExecuteReader();
 
-                    GridView1.DataSource = reader;
-                    GridView1.DataBind();
+                    //GridView1.DataSource = reader;
+                    //GridView1.DataBind();
 
-                    reader.Close();
+                    //reader.Close();
                 }
                 else
                 {
@@ -185,3 +244,4 @@ namespace WebApplication3
         }
     }
 }
+
